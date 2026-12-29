@@ -1,0 +1,32 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+      - run: cargo test --workspace --all-features
+      - run: cargo test --workspace --no-default-features
+      - run: cargo test --features render
+      - run: cargo test --features backtrace
+      - run: cargo test --features panic
+      - run: cargo test --features serde
+      - run: cargo test --features derive
+      - run: cargo test --features cli
+
+  wasm32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo clippy --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo clippy --lib --features derive,serde --target wasm32-unknown-unknown -- -D warnings

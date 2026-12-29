@@ -1,0 +1,61 @@
+[workspace]
+resolver = "3"
+members = [
+  ".",
+  "crates/jdx-err-derive",
+]
+
+[package]
+name = "jdx-err"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Unified error reporting, bounded source diagnostics, and CLI exit handling for Rust libraries and CLIs"
+authors = ["Jeff Dickey (@jdx)"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/jdx/jdx-err"
+documentation = "https://docs.rs/jdx-err"
+readme = "README.md"
+keywords = ["error", "diagnostic", "cli", "backtrace", "miette"]
+categories = ["command-line-interface", "development-tools::debugging"]
+
+[features]
+default = []
+## Procedural macro `#[derive(Diagnostic)]`.
+derive = ["dep:jdx-err-derive"]
+## Terminal snippet renderer, compact/GitHub Actions formatters, and CLI exit handling.
+render = []
+## Lazy, filtered backtrace capture via `std::backtrace::Backtrace`.
+backtrace = []
+## Broken-stderr-safe panic hook with cleanup callbacks and redaction.
+panic = ["render"]
+## Wire-serializable `DiagnosticData` and JSON rendering.
+serde = ["dep:serde", "dep:serde_json"]
+## Convenience feature bundle for CLI binaries.
+cli = ["derive", "render", "backtrace", "panic"]
+
+[dependencies]
+jdx-err-derive = { path = "crates/jdx-err-derive", version = "0.1.0", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+[dev-dependencies]
+thiserror = "2"
+
+[[example]]
+name = "demo"
+required-features = ["cli", "serde"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+pedantic = "warn"
+
+[profile.dev]
+debug = 1
