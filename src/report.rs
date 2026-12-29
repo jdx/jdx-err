@@ -735,7 +735,8 @@ impl Report {
     /// Searches the entire error chain (typed context layers, root error, and `source()` chain) for the first `T`.
     #[must_use]
     pub fn find<T: StdError + 'static>(&self) -> Option<&T> {
-        self.chain().find_map(<dyn StdError>::downcast_ref::<T>)
+        self.downcast_ref::<T>()
+            .or_else(|| self.chain().find_map(<dyn StdError>::downcast_ref::<T>))
     }
 
     /// Returns `true` if any error in the chain has concrete type `T`.
