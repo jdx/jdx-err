@@ -32,6 +32,84 @@ struct WrappingReportErr {
     source: Report,
 }
 
+#[derive(Debug, Error)]
+enum FromReportErr {
+    #[error("template error: {0}")]
+    Template(#[from] jdx_err::Error),
+}
+
+#[test]
+fn err_macro_accepts_errors_display_and_reports_and_thiserror_from() {
+    #[derive(Debug)]
+    struct RetryAfter(u64);
+    impl std::fmt::Display for RetryAfter {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "retry after {}s", self.0)
+        }
+    }
+
+    let io_err = io::Error::new(io::ErrorKind::NotFound, "missing file");
+    let from_io = err!(io_err);
+    assert!(from_io.is::<io::Error>());
+
+    let msg = String::from("plain string");
+    let from_string = err!(msg);
+    assert_eq!(from_string.to_string(), "plain string");
+
+    let existing = err!("already report").code("test::code");
+    let passthrough = err!(existing);
+    assert_eq!(passthrough.get_code(), Some("test::code"));
+
+    let ok_val = [1, 2]
+        .into_iter()
+        .map(|n| jdx_err::Ok(n * 2))
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(ok_val, vec![2, 4]);
+
+    let tpl: FromReportErr = err!("bad template").into();
+    assert_eq!(tpl.to_string(), "template error: bad template");
+
+    // Typed non-Error context (like HTTP Retry-After) can be attached and downcast.
+    let wrapped = Report::new(io::Error::other("429"))
+        .wrap_err(RetryAfter(30))
+        .wrap_err("request failed");
+    assert_eq!(wrapped.downcast_ref::<RetryAfter>().map(|r| r.0), Some(30));
+    assert!(wrapped.downcast_ref::<io::Error>().is_some());
+
+    // Report converts into Box<dyn std::error::Error + Send + Sync>.
+    let boxed: Box<dyn std::error::Error + Send + Sync> = wrapped.into();
+    assert!(boxed.to_string().contains("request failed"));
+
+    // Consuming downcast and downcast_mut work on both typed contexts and root errors.
+    let mut r = Report::new(io::Error::other("orig")).wrap_err(RetryAfter(10));
+    r.downcast_mut::<RetryAfter>().unwrap().0 = 25;
+    let ctx = r.downcast::<RetryAfter>().expect("downcast typed context");
+    assert_eq!(ctx.0, 25);
+
+    let r2 = Report::new(io::Error::new(io::ErrorKind::NotFound, "gone")).wrap_err("ctx");
+    let r2 = r2
+        .downcast::<RetryAfter>()
+        .expect_err("wrong type keeps report");
+    let io_out = r2.downcast::<io::Error>().expect("downcast root error");
+    assert_eq!(io_out.kind(), io::ErrorKind::NotFound);
+
+    // Broken pipe and interrupted checks inspect every I/O layer (including beneath a typed I/O context).
+    let piped = Report::new(io::Error::from(io::ErrorKind::BrokenPipe))
+        .wrap_err(io::Error::other("outer io context"));
+    assert!(piped.is_broken_pipe());
+
+    let mut interrupted = Report::new(io::Error::from(io::ErrorKind::Interrupted))
+        .wrap_err(io::Error::other("outer io context"));
+    assert!(interrupted.is_cancelled());
+    // Replacing an Interrupted root via downcast_mut clears I/O-derived cancellation.
+    let mut only_root = Report::new(io::Error::from(io::ErrorKind::Interrupted));
+    assert!(only_root.is_cancelled());
+    *only_root.downcast_mut::<io::Error>().unwrap() = io::Error::other("not interrupted");
+    assert!(!only_root.is_cancelled());
+    let _ = &mut interrupted;
+}
+
 #[test]
 fn context_chain_downcast_and_find() {
     let outer = OuterErr {

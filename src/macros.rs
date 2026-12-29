@@ -1,6 +1,7 @@
 //! Ergonomic error construction macros.
 
-/// Constructs an ad-hoc [`crate::Report`] using `format!` syntax.
+/// Constructs a [`crate::Report`] from a format string, any `std::error::Error`,
+/// any `Display` value, or an existing [`crate::Report`].
 ///
 /// # Examples
 ///
@@ -10,15 +11,29 @@
 /// let tool = "node";
 /// let report = err!("failed to install {tool}");
 /// assert_eq!(report.to_string(), "failed to install node");
+///
+/// let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+/// let wrapped = err!(io_err);
+/// assert!(wrapped.is::<std::io::Error>());
 /// ```
 #[macro_export]
 macro_rules! err {
-    ($($arg:tt)*) => {
-        $crate::Report::msg(::std::format!($($arg)*))
+    ($msg:literal $(,)?) => {
+        $crate::Report::msg(::std::format!($msg))
+    };
+    ($err:expr $(,)?) => {{
+        use $crate::__private::{IntoAdhocKind as _, IntoErrorKind as _, IntoReportKind as _};
+        let __jdx_err_val = $err;
+        (&&$crate::__private::kind_wrap(&__jdx_err_val))
+            .jdx_err_kind()
+            .make(__jdx_err_val)
+    }};
+    ($fmt:expr, $($arg:tt)*) => {
+        $crate::Report::msg(::std::format!($fmt, $($arg)*))
     };
 }
 
-/// Returns early from a function with an ad-hoc [`crate::Report`].
+/// Returns early from a function with a [`crate::Report`].
 ///
 /// # Examples
 ///

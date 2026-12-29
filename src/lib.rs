@@ -32,8 +32,19 @@ pub use diagnostic::{
     Diagnostic, DiagnosticExt, Label, LineCol, Section, Severity, Source, SourceIndex, Span,
 };
 pub use report::{
-    Chain, IntoDiagnostic, OptionExt, Report, ReportAsError, Result, ResultExt, WrapErr,
+    Chain, Error, IntoDiagnostic, OptionExt, OptionExt as ContextCompat, Report, ReportAsError,
+    Result, ResultExt, WrapErr, WrapErr as Context,
 };
+
+/// Returns `Ok(value)` typed as [`Result<T>`] to aid type inference in closures and `try` blocks.
+///
+/// # Errors
+///
+/// Never returns `Err`.
+#[allow(non_snake_case)]
+pub const fn Ok<T>(value: T) -> Result<T> {
+    std::result::Result::Ok(value)
+}
 
 #[cfg(feature = "backtrace")]
 pub use backtrace::{BacktraceMode, backtrace_mode, set_backtrace_mode};
