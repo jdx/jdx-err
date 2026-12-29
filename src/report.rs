@@ -222,19 +222,15 @@ impl Report {
         E: StdError + Send + Sync + 'static,
     {
         let location = Location::caller();
-        let cancelled = is_interrupted_error(&error);
         #[cfg(feature = "backtrace")]
-        let backtrace = if cancelled {
+        let backtrace = if is_interrupted_error(&error) {
             None
         } else {
             crate::backtrace::capture_if_enabled()
         };
         Self(Box::new(ReportInner {
             head: Box::new(RootNode(error)),
-            meta: Metadata {
-                cancelled,
-                ..Metadata::default()
-            },
+            meta: Metadata::default(),
             location,
             #[cfg(feature = "backtrace")]
             backtrace,
@@ -622,17 +618,41 @@ impl Report {
     /// Returns `true` if this report represents cancellation (including `ErrorKind::Interrupted`).
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.0.meta.cancelled
-            || self
-                .find::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::Interrupted)
+        self.0.meta.cancelled || self.has_io_error_kind(std::io::ErrorKind::Interrupted)
     }
 
     /// Returns `true` if the error chain contains a broken-pipe I/O error.
     #[must_use]
     pub fn is_broken_pipe(&self) -> bool {
-        self.find::<std::io::Error>()
-            .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+        self.has_io_error_kind(std::io::ErrorKind::BrokenPipe)
+    }
+
+    fn has_io_error_kind(&self, kind: std::io::ErrorKind) -> bool {
+        let mut node: &dyn ErrorNode = &*self.0.head;
+        loop {
+            if node
+                .context_any()
+                .and_then(<dyn Any>::downcast_ref::<std::io::Error>)
+                .is_some_and(|e| e.kind() == kind)
+            {
+                return true;
+            }
+            if node
+                .root_any()
+                .and_then(<dyn Any>::downcast_ref::<std::io::Error>)
+                .is_some_and(|e| e.kind() == kind)
+            {
+                return true;
+            }
+            match node.next_node() {
+                Some(next) => node = next,
+                None => break,
+            }
+        }
+        self.chain().any(|e| {
+            e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == kind)
+        })
     }
 
     /// Returns the source location where this report was created.
@@ -1179,6 +1199,7 @@ impl<T> ResultExt<T> for Result<T> {
 
 // --- Internal helpers ---
 
+#[cfg(feature = "backtrace")]
 fn is_interrupted_error(err: &(dyn StdError + 'static)) -> bool {
     let mut current = Some(err);
     while let Some(e) = current {

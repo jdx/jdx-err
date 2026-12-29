@@ -93,6 +93,21 @@ fn err_macro_accepts_errors_display_and_reports_and_thiserror_from() {
         .expect_err("wrong type keeps report");
     let io_out = r2.downcast::<io::Error>().expect("downcast root error");
     assert_eq!(io_out.kind(), io::ErrorKind::NotFound);
+
+    // Broken pipe and interrupted checks inspect every I/O layer (including beneath a typed I/O context).
+    let piped = Report::new(io::Error::from(io::ErrorKind::BrokenPipe))
+        .wrap_err(io::Error::other("outer io context"));
+    assert!(piped.is_broken_pipe());
+
+    let mut interrupted = Report::new(io::Error::from(io::ErrorKind::Interrupted))
+        .wrap_err(io::Error::other("outer io context"));
+    assert!(interrupted.is_cancelled());
+    // Replacing an Interrupted root via downcast_mut clears I/O-derived cancellation.
+    let mut only_root = Report::new(io::Error::from(io::ErrorKind::Interrupted));
+    assert!(only_root.is_cancelled());
+    *only_root.downcast_mut::<io::Error>().unwrap() = io::Error::other("not interrupted");
+    assert!(!only_root.is_cancelled());
+    let _ = &mut interrupted;
 }
 
 #[test]
