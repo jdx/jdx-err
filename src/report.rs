@@ -1,5 +1,6 @@
 //! Unified [`Report`] error container, context wrapping, chain inspection, and exit control flow.
 
+use std::any::Any;
 use std::error::Error as StdError;
 use std::fmt;
 use std::ops::Deref;
@@ -13,22 +14,130 @@ pub type Result<T, E = Report> = std::result::Result<T, E>;
 /// Alias for [`Report`] (familiar to `eyre::Error` / `anyhow::Error` callers).
 pub type Error = Report;
 
-/// Wrapper error for context messages attached via [`Report::wrap_err`].
-#[derive(Debug)]
-struct ContextError {
-    message: String,
-    source: Box<dyn StdError + Send + Sync + 'static>,
+/// Consumed view of an [`ErrorNode`] for lossless `Report::downcast`.
+enum ConsumedNode {
+    Root(Box<dyn Any>),
+    Context(Box<dyn Any>, Box<dyn ErrorNode>),
 }
 
-impl fmt::Display for ContextError {
+/// Internal error node supporting typed context downcasting without `unsafe`.
+trait ErrorNode: StdError + Send + Sync + 'static {
+    /// Returns the concrete root error as `&dyn Any`, if this is a root node.
+    fn root_any(&self) -> Option<&dyn Any> {
+        None
+    }
+    /// Returns the concrete root error as `&mut dyn Any`, if this is a root node.
+    fn root_any_mut(&mut self) -> Option<&mut dyn Any> {
+        None
+    }
+    /// Returns the concrete typed context as `&dyn Any`, if this is a context node.
+    fn context_any(&self) -> Option<&dyn Any> {
+        None
+    }
+    /// Returns the concrete typed context as `&mut dyn Any`, if this is a context node.
+    fn context_any_mut(&mut self) -> Option<&mut dyn Any> {
+        None
+    }
+    /// Returns the next wrapped `ErrorNode`, if this is a context node.
+    fn next_node(&self) -> Option<&dyn ErrorNode> {
+        None
+    }
+    /// Returns the next wrapped `ErrorNode` mutably, if this is a context node.
+    fn next_node_mut(&mut self) -> Option<&mut dyn ErrorNode> {
+        None
+    }
+    /// Consumes this node into its underlying value (and inner node if context).
+    fn into_parts(self: Box<Self>) -> ConsumedNode;
+    /// Views this node as a `dyn StdError + Send + Sync + 'static`.
+    fn as_std_error(&self) -> &(dyn StdError + Send + Sync + 'static);
+}
+
+/// Root error node preserving concrete type `E` for `downcast_ref`.
+struct RootNode<E>(E);
+
+impl<E: fmt::Debug> fmt::Debug for RootNode<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        fmt::Debug::fmt(&self.0, f)
     }
 }
 
-impl StdError for ContextError {
+impl<E: fmt::Display> fmt::Display for RootNode<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl<E: StdError + 'static> StdError for RootNode<E> {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.0.source()
+    }
+}
+
+impl<E: StdError + Send + Sync + 'static> ErrorNode for RootNode<E> {
+    fn root_any(&self) -> Option<&dyn Any> {
+        Some(&self.0)
+    }
+
+    fn root_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(&mut self.0)
+    }
+
+    fn into_parts(self: Box<Self>) -> ConsumedNode {
+        ConsumedNode::Root(Box::new(self.0))
+    }
+
+    fn as_std_error(&self) -> &(dyn StdError + Send + Sync + 'static) {
+        &self.0
+    }
+}
+
+/// Wrapper error for typed context attached via [`Report::wrap_err`].
+struct ContextNode<C> {
+    context: C,
+    source: Box<dyn ErrorNode>,
+}
+
+impl<C: fmt::Display> fmt::Debug for ContextNode<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.context, f)
+    }
+}
+
+impl<C: fmt::Display> fmt::Display for ContextNode<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.context, f)
+    }
+}
+
+impl<C: fmt::Display + Send + Sync + 'static> StdError for ContextNode<C> {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        Some(self.source.as_std_error())
+    }
+}
+
+impl<C: fmt::Display + Send + Sync + 'static> ErrorNode for ContextNode<C> {
+    fn context_any(&self) -> Option<&dyn Any> {
+        Some(&self.context)
+    }
+
+    fn context_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(&mut self.context)
+    }
+
+    fn next_node(&self) -> Option<&dyn ErrorNode> {
         Some(&*self.source)
+    }
+
+    fn next_node_mut(&mut self) -> Option<&mut dyn ErrorNode> {
+        Some(&mut *self.source)
+    }
+
+    fn into_parts(self: Box<Self>) -> ConsumedNode {
+        ConsumedNode::Context(Box::new(self.context), self.source)
+    }
+
+    fn as_std_error(&self) -> &(dyn StdError + Send + Sync + 'static) {
+        self
     }
 }
 
@@ -90,7 +199,7 @@ pub(crate) struct Metadata {
 }
 
 struct ReportInner {
-    head: Box<dyn StdError + Send + Sync + 'static>,
+    head: Box<dyn ErrorNode>,
     meta: Metadata,
     location: &'static Location<'static>,
     #[cfg(feature = "backtrace")]
@@ -121,7 +230,7 @@ impl Report {
             crate::backtrace::capture_if_enabled()
         };
         Self(Box::new(ReportInner {
-            head: Box::new(error),
+            head: Box::new(RootNode(error)),
             meta: Metadata {
                 cancelled,
                 ..Metadata::default()
@@ -149,7 +258,7 @@ impl Report {
             crate::backtrace::capture_if_enabled()
         };
         Self(Box::new(ReportInner {
-            head: Box::new(diagnostic),
+            head: Box::new(RootNode(diagnostic)),
             meta,
             location,
             #[cfg(feature = "backtrace")]
@@ -172,7 +281,7 @@ impl Report {
     pub fn exit(code: i32) -> Self {
         let location = Location::caller();
         Self(Box::new(ReportInner {
-            head: Box::new(ExitRequest { code }),
+            head: Box::new(RootNode(ExitRequest { code })),
             meta: Metadata {
                 exit_code: Some(code),
                 silent_exit: Some(code),
@@ -202,7 +311,7 @@ impl Report {
     fn cancelled_inner(message: Option<String>) -> Self {
         let location = Location::caller();
         Self(Box::new(ReportInner {
-            head: Box::new(CancelledError(message)),
+            head: Box::new(RootNode(CancelledError(message))),
             meta: Metadata {
                 exit_code: Some(130),
                 cancelled: true,
@@ -255,12 +364,18 @@ impl Report {
 
     // --- Context & structured metadata builders ---
 
-    /// Wraps this report with an outer context message.
+    /// Wraps this report with an outer context value (preserving its concrete type for [`Self::downcast_ref`]).
     #[must_use]
-    pub fn wrap_err<M: fmt::Display>(mut self, message: M) -> Self {
-        let prev = std::mem::replace(&mut self.0.head, Box::new(MessageError(String::new())));
-        self.0.head = Box::new(ContextError {
-            message: message.to_string(),
+    pub fn wrap_err<M>(mut self, message: M) -> Self
+    where
+        M: fmt::Display + Send + Sync + 'static,
+    {
+        let prev = std::mem::replace(
+            &mut self.0.head,
+            Box::new(RootNode(MessageError(String::new()))),
+        );
+        self.0.head = Box::new(ContextNode {
+            context: message,
             source: prev,
         });
         self
@@ -268,7 +383,10 @@ impl Report {
 
     /// Alias for [`Self::wrap_err`].
     #[must_use]
-    pub fn context<M: fmt::Display>(self, message: M) -> Self {
+    pub fn context<M>(self, message: M) -> Self
+    where
+        M: fmt::Display + Send + Sync + 'static,
+    {
         self.wrap_err(message)
     }
 
@@ -534,38 +652,87 @@ impl Report {
     #[must_use]
     pub fn chain(&self) -> Chain<'_> {
         Chain {
-            current: Some(&*self.0.head),
+            current: Some(self.0.head.as_std_error()),
         }
     }
 
     /// Returns the root (innermost) error in the chain.
     #[must_use]
     pub fn root_cause(&self) -> &(dyn StdError + 'static) {
-        self.chain().last().unwrap_or(&*self.0.head)
+        self.chain()
+            .last()
+            .unwrap_or_else(|| self.0.head.as_std_error())
     }
 
-    /// Downcasts the underlying error (stripping any `.wrap_err()` context layers) to `T`.
+    /// Downcasts either a typed context attached via [`Self::wrap_err`] or the underlying
+    /// root error to `T`.
     ///
-    /// To search the entire `std::error::Error::source()` chain, use [`Self::find`].
+    /// To also search nested `std::error::Error::source()` chains, use [`Self::find`].
     #[must_use]
-    pub fn downcast_ref<T: StdError + 'static>(&self) -> Option<&T> {
-        let mut current: &(dyn StdError + 'static) = &*self.0.head;
+    pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
+        let mut current: &dyn ErrorNode = &*self.0.head;
         loop {
-            if let Some(ctx) = current.downcast_ref::<ContextError>() {
-                current = &*ctx.source;
-            } else {
-                return current.downcast_ref::<T>();
+            if let Some(ctx) = current.context_any().and_then(|a| a.downcast_ref::<T>()) {
+                return Some(ctx);
+            }
+            if let Some(root) = current.root_any().and_then(|a| a.downcast_ref::<T>()) {
+                return Some(root);
+            }
+            current = current.next_node()?;
+        }
+    }
+
+    /// Mutably downcasts either a typed context attached via [`Self::wrap_err`] or the
+    /// underlying root error to `T`.
+    #[must_use]
+    pub fn downcast_mut<T: 'static>(&mut self) -> Option<&mut T> {
+        let mut current: &mut dyn ErrorNode = &mut *self.0.head;
+        loop {
+            if current.context_any().is_some_and(<dyn Any>::is::<T>) {
+                return current
+                    .context_any_mut()
+                    .and_then(<dyn Any>::downcast_mut::<T>);
+            }
+            if current.root_any().is_some_and(<dyn Any>::is::<T>) {
+                return current
+                    .root_any_mut()
+                    .and_then(<dyn Any>::downcast_mut::<T>);
+            }
+            current = current.next_node_mut()?;
+        }
+    }
+
+    /// Consumes this report and downcasts a matching typed context or root error to `T`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the original `Report` untouched if no typed context or root error has type `T`.
+    pub fn downcast<T: 'static>(self) -> std::result::Result<T, Self> {
+        if self.downcast_ref::<T>().is_none() {
+            return Err(self);
+        }
+        let mut current = self.0.head;
+        loop {
+            match current.into_parts() {
+                ConsumedNode::Context(ctx, next) => match ctx.downcast::<T>() {
+                    Ok(val) => return Ok(*val),
+                    Err(_) => current = next,
+                },
+                ConsumedNode::Root(root) => match root.downcast::<T>() {
+                    Ok(val) => return Ok(*val),
+                    Err(_) => unreachable!("downcast_ref confirmed T is present"),
+                },
             }
         }
     }
 
     /// Returns `true` if [`Self::downcast_ref`] matches `T`.
     #[must_use]
-    pub fn is<T: StdError + 'static>(&self) -> bool {
+    pub fn is<T: 'static>(&self) -> bool {
         self.downcast_ref::<T>().is_some()
     }
 
-    /// Searches the entire error chain (context layers and `source()` chain) for the first `T`.
+    /// Searches the entire error chain (typed context layers, root error, and `source()` chain) for the first `T`.
     #[must_use]
     pub fn find<T: StdError + 'static>(&self) -> Option<&T> {
         self.chain().find_map(<dyn StdError>::downcast_ref::<T>)
@@ -580,7 +747,7 @@ impl Report {
     /// Views the outermost error as a `dyn std::error::Error + Send + Sync + 'static`.
     #[must_use]
     pub fn as_error(&self) -> &(dyn StdError + Send + Sync + 'static) {
-        &*self.0.head
+        self.0.head.as_std_error()
     }
 
     /// Converts this report into a boxed `std::error::Error` for interop with external APIs.
@@ -612,7 +779,19 @@ impl fmt::Display for ReportAsError {
 
 impl StdError for ReportAsError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        self.0.0.head.source()
+        self.0.0.head.as_std_error().source()
+    }
+}
+
+impl From<Report> for Box<dyn StdError + Send + Sync + 'static> {
+    fn from(report: Report) -> Self {
+        report.into_boxed_error()
+    }
+}
+
+impl From<Report> for Box<dyn StdError + 'static> {
+    fn from(report: Report) -> Self {
+        report.into_boxed_error()
     }
 }
 
@@ -646,19 +825,19 @@ impl Deref for Report {
     type Target = dyn StdError + Send + Sync + 'static;
 
     fn deref(&self) -> &Self::Target {
-        &*self.0.head
+        self.0.head.as_std_error()
     }
 }
 
 impl AsRef<dyn StdError + Send + Sync + 'static> for Report {
     fn as_ref(&self) -> &(dyn StdError + Send + Sync + 'static) {
-        &*self.0.head
+        self.0.head.as_std_error()
     }
 }
 
 impl AsRef<dyn StdError + 'static> for Report {
     fn as_ref(&self) -> &(dyn StdError + 'static) {
-        &*self.0.head
+        self.0.head.as_std_error()
     }
 }
 
@@ -743,7 +922,9 @@ pub trait WrapErr<T, E>: Sized {
     ///
     /// Returns the wrapped [`Report`] if `self` is `Err`.
     #[track_caller]
-    fn wrap_err<M: fmt::Display>(self, message: M) -> Result<T>;
+    fn wrap_err<M>(self, message: M) -> Result<T>
+    where
+        M: fmt::Display + Send + Sync + 'static;
 
     /// Lazily wraps the error value with additional context.
     ///
@@ -751,7 +932,10 @@ pub trait WrapErr<T, E>: Sized {
     ///
     /// Returns the wrapped [`Report`] if `self` is `Err`.
     #[track_caller]
-    fn wrap_err_with<M: fmt::Display, F: FnOnce() -> M>(self, f: F) -> Result<T>;
+    fn wrap_err_with<M, F>(self, f: F) -> Result<T>
+    where
+        M: fmt::Display + Send + Sync + 'static,
+        F: FnOnce() -> M;
 
     /// Alias for [`Self::wrap_err`].
     ///
@@ -759,7 +943,10 @@ pub trait WrapErr<T, E>: Sized {
     ///
     /// Returns the wrapped [`Report`] if `self` is `Err`.
     #[track_caller]
-    fn context<M: fmt::Display>(self, message: M) -> Result<T> {
+    fn context<M>(self, message: M) -> Result<T>
+    where
+        M: fmt::Display + Send + Sync + 'static,
+    {
         self.wrap_err(message)
     }
 
@@ -769,7 +956,11 @@ pub trait WrapErr<T, E>: Sized {
     ///
     /// Returns the wrapped [`Report`] if `self` is `Err`.
     #[track_caller]
-    fn with_context<M: fmt::Display, F: FnOnce() -> M>(self, f: F) -> Result<T> {
+    fn with_context<M, F>(self, f: F) -> Result<T>
+    where
+        M: fmt::Display + Send + Sync + 'static,
+        F: FnOnce() -> M,
+    {
         self.wrap_err_with(f)
     }
 }
@@ -779,7 +970,10 @@ where
     E: Into<Report>,
 {
     #[track_caller]
-    fn wrap_err<M: fmt::Display>(self, message: M) -> Result<T> {
+    fn wrap_err<M>(self, message: M) -> Result<T>
+    where
+        M: fmt::Display + Send + Sync + 'static,
+    {
         match self {
             Ok(v) => Ok(v),
             Err(e) => Err(e.into().wrap_err(message)),
@@ -787,7 +981,11 @@ where
     }
 
     #[track_caller]
-    fn wrap_err_with<M: fmt::Display, F: FnOnce() -> M>(self, f: F) -> Result<T> {
+    fn wrap_err_with<M, F>(self, f: F) -> Result<T>
+    where
+        M: fmt::Display + Send + Sync + 'static,
+        F: FnOnce() -> M,
+    {
         match self {
             Ok(v) => Ok(v),
             Err(e) => Err(e.into().wrap_err(f())),
@@ -1075,7 +1273,7 @@ fn snapshot_diagnostic_with_location(
     }))
 }
 
-fn snapshot_error_chain(err: &dyn StdError) -> Box<dyn StdError + Send + Sync + 'static> {
+fn snapshot_error_chain(err: &dyn StdError) -> Box<dyn ErrorNode> {
     let mut messages = Vec::new();
     let mut current: Option<&dyn StdError> = Some(err);
     while let Some(e) = current {
@@ -1084,10 +1282,10 @@ fn snapshot_error_chain(err: &dyn StdError) -> Box<dyn StdError + Send + Sync + 
     }
     let mut iter = messages.into_iter().rev();
     let root = iter.next().unwrap_or_default();
-    let mut node: Box<dyn StdError + Send + Sync + 'static> = Box::new(MessageError(root));
+    let mut node: Box<dyn ErrorNode> = Box::new(RootNode(MessageError(root)));
     for msg in iter {
-        node = Box::new(ContextError {
-            message: msg,
+        node = Box::new(ContextNode {
+            context: msg,
             source: node,
         });
     }

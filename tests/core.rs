@@ -40,6 +40,14 @@ enum FromReportErr {
 
 #[test]
 fn err_macro_accepts_errors_display_and_reports_and_thiserror_from() {
+    #[derive(Debug)]
+    struct RetryAfter(u64);
+    impl std::fmt::Display for RetryAfter {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "retry after {}s", self.0)
+        }
+    }
+
     let io_err = io::Error::new(io::ErrorKind::NotFound, "missing file");
     let from_io = err!(io_err);
     assert!(from_io.is::<io::Error>());
@@ -61,6 +69,30 @@ fn err_macro_accepts_errors_display_and_reports_and_thiserror_from() {
 
     let tpl: FromReportErr = err!("bad template").into();
     assert_eq!(tpl.to_string(), "template error: bad template");
+
+    // Typed non-Error context (like HTTP Retry-After) can be attached and downcast.
+    let wrapped = Report::new(io::Error::other("429"))
+        .wrap_err(RetryAfter(30))
+        .wrap_err("request failed");
+    assert_eq!(wrapped.downcast_ref::<RetryAfter>().map(|r| r.0), Some(30));
+    assert!(wrapped.downcast_ref::<io::Error>().is_some());
+
+    // Report converts into Box<dyn std::error::Error + Send + Sync>.
+    let boxed: Box<dyn std::error::Error + Send + Sync> = wrapped.into();
+    assert!(boxed.to_string().contains("request failed"));
+
+    // Consuming downcast and downcast_mut work on both typed contexts and root errors.
+    let mut r = Report::new(io::Error::other("orig")).wrap_err(RetryAfter(10));
+    r.downcast_mut::<RetryAfter>().unwrap().0 = 25;
+    let ctx = r.downcast::<RetryAfter>().expect("downcast typed context");
+    assert_eq!(ctx.0, 25);
+
+    let r2 = Report::new(io::Error::new(io::ErrorKind::NotFound, "gone")).wrap_err("ctx");
+    let r2 = r2
+        .downcast::<RetryAfter>()
+        .expect_err("wrong type keeps report");
+    let io_out = r2.downcast::<io::Error>().expect("downcast root error");
+    assert_eq!(io_out.kind(), io::ErrorKind::NotFound);
 }
 
 #[test]
