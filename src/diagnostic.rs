@@ -553,6 +553,65 @@ pub mod __private {
             self.as_ref().map(|d| d as &dyn Diagnostic)
         }
     }
+
+    /// Autoref specialization helper for `err!(expr)` / `bail!(expr)` when `expr` is `Display`.
+    pub struct AdhocKind;
+    impl AdhocKind {
+        #[track_caller]
+        #[must_use]
+        pub fn make<M: std::fmt::Display>(self, msg: M) -> crate::Report {
+            crate::Report::msg(msg)
+        }
+    }
+
+    /// Autoref specialization helper for `err!(expr)` / `bail!(expr)` when `expr` is `std::error::Error`.
+    pub struct ErrorKind;
+    impl ErrorKind {
+        #[track_caller]
+        #[must_use]
+        pub fn make<E: std::error::Error + Send + Sync + 'static>(self, err: E) -> crate::Report {
+            crate::Report::new(err)
+        }
+    }
+
+    /// Autoref specialization helper for `err!(expr)` / `bail!(expr)` when `expr` is already a `Report`.
+    pub struct ReportKind;
+    impl ReportKind {
+        #[track_caller]
+        #[must_use]
+        pub fn make(self, report: crate::Report) -> crate::Report {
+            report
+        }
+    }
+
+    /// Type-carrying wrapper for unambiguous autoref specialization in `err!`.
+    pub struct KindWrap<T>(std::marker::PhantomData<T>);
+
+    #[must_use]
+    pub const fn kind_wrap<T>(_: &T) -> KindWrap<T> {
+        KindWrap(std::marker::PhantomData)
+    }
+
+    pub trait IntoAdhocKind {
+        fn jdx_err_kind(&self) -> AdhocKind {
+            AdhocKind
+        }
+    }
+    impl<T: std::fmt::Display> IntoAdhocKind for KindWrap<T> {}
+
+    pub trait IntoErrorKind {
+        fn jdx_err_kind(&self) -> ErrorKind {
+            ErrorKind
+        }
+    }
+    impl<T: std::error::Error + Send + Sync + 'static> IntoErrorKind for &KindWrap<T> {}
+
+    pub trait IntoReportKind {
+        fn jdx_err_kind(&self) -> ReportKind {
+            ReportKind
+        }
+    }
+    impl IntoReportKind for &&KindWrap<crate::Report> {}
 }
 
 impl<D: Diagnostic> Diagnostic for Box<D> {

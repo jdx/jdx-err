@@ -32,6 +32,37 @@ struct WrappingReportErr {
     source: Report,
 }
 
+#[derive(Debug, Error)]
+enum FromReportErr {
+    #[error("template error: {0}")]
+    Template(#[from] jdx_err::Error),
+}
+
+#[test]
+fn err_macro_accepts_errors_display_and_reports_and_thiserror_from() {
+    let io_err = io::Error::new(io::ErrorKind::NotFound, "missing file");
+    let from_io = err!(io_err);
+    assert!(from_io.is::<io::Error>());
+
+    let msg = String::from("plain string");
+    let from_string = err!(msg);
+    assert_eq!(from_string.to_string(), "plain string");
+
+    let existing = err!("already report").code("test::code");
+    let passthrough = err!(existing);
+    assert_eq!(passthrough.get_code(), Some("test::code"));
+
+    let ok_val = [1, 2]
+        .into_iter()
+        .map(|n| jdx_err::Ok(n * 2))
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(ok_val, vec![2, 4]);
+
+    let tpl: FromReportErr = err!("bad template").into();
+    assert_eq!(tpl.to_string(), "template error: bad template");
+}
+
 #[test]
 fn context_chain_downcast_and_find() {
     let outer = OuterErr {

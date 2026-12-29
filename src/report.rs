@@ -10,6 +10,9 @@ use crate::diagnostic::{Diagnostic, Label, Section, Severity, Source, Span};
 /// Convenience `Result` alias using [`Report`] as the default error type.
 pub type Result<T, E = Report> = std::result::Result<T, E>;
 
+/// Alias for [`Report`] (familiar to `eyre::Error` / `anyhow::Error` callers).
+pub type Error = Report;
+
 /// Wrapper error for context messages attached via [`Report::wrap_err`].
 #[derive(Debug)]
 struct ContextError {
