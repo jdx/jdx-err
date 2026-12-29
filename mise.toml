@@ -1,2 +1,7 @@
 [tools]
 communique = { version = "latest", minimum_release_age = "0s" }
+gh-actions-lock = "latest"
+
+[upgrade_prs]
+minimum_release_age = "7d"
+automerge = true
