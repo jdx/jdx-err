@@ -1,6 +1,10 @@
 min_version = "2026.12.23"
 
 [tools]
+# hk.pkl loads its schema from the hk binary (hk:/Config.pkl); mise.lock has the version.
+hk = { version = "latest", minimum_release_age = "0s" }
+arbitre = { version = "latest", minimum_release_age = "0s" }
+# Updates .github/workflows/actions.lock along with the actions.
 gh-actions-lock = "latest"
 
 [upgrade_prs]
