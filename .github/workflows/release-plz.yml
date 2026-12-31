@@ -6,8 +6,10 @@
 # lets this workflow file publish the crates.
 #
 # If a run stops halfway, repeat its failed jobs: a crate that is out already
-# isn't published twice. After a push to the release branch, start a new run.
-# Once the tag exists, a run only tests the branch and merges it back.
+# isn't published twice. To change a release that isn't out, merge the fix into
+# main and run start-release.yml with `replace`. Once the tag exists, a run only
+# tests the branch and merges it back, so a conflict with main can be resolved on
+# the release branch, followed by a new run.
 name: Publish release
 
 on:

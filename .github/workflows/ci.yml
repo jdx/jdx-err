@@ -80,8 +80,25 @@ jobs:
       # Compares with the base branch rather than the last release, so a pull
       # request is judged on its own changes. The checkout is the merge commit,
       # and its first parent is the base it was merged onto.
+      #
+      # The title comes from GitHub, not from the event: after adding a `!`, it's
+      # enough to repeat this job. If one is removed later, the check before the
+      # release still finds the change.
+      - name: Read the title
+        id: title
+        if: github.event_name == 'pull_request'
+        run: |
+          title=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .title)
+          if [[ $title == *'!:'* ]]; then
+            echo "The title says that this breaks something, so there is nothing to check."
+          else
+            echo "check=true" >>"$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
       - name: Check for breaking API changes
-        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.title, '!:')
+        if: steps.title.outputs.check == 'true'
         uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2
         with:
           package: jdx-err
