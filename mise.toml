@@ -1,7 +1,6 @@
 min_version = "2026.12.23"
 
 [tools]
-communique = { version = "latest", minimum_release_age = "0s" }
 gh-actions-lock = "latest"
 
 [upgrade_prs]
